@@ -23,6 +23,8 @@ It prints everything flagged so far, including from earlier runs.
 Delete `inbox.db` to start over, for example after changing `profile.md`.
 
 ## Test
+GitHub runs these on every pull request:
 ```bash
+uv run ruff check
 uv run python -m unittest
 ```
