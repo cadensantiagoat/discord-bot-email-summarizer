@@ -1,0 +1,14 @@
+[project]
+name = "inbox-scout"
+version = "0.1.0"
+description = "Finds the important emails and opportunities in your inboxes"
+requires-python = ">=3.13"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
