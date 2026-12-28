@@ -6,7 +6,7 @@ import imaplib
 import re
 import ssl
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 
 LOOKBACK_DAYS = 14
@@ -27,8 +27,8 @@ class Mail:
 
 
 class _TextWithLinks(HTMLParser):
-    SKIP = {"style", "script", "title"}
-    BREAKS = {"p", "div", "br", "tr", "li", "td", "h1", "h2", "h3", "h4"}
+    SKIP = ("style", "script", "title")
+    BREAKS = ("p", "div", "br", "tr", "li", "td", "h1", "h2", "h3", "h4")
 
     def __init__(self):
         super().__init__()
@@ -110,7 +110,7 @@ def _received(meta):
     internal = email.utils.parsedate_to_datetime(
         re.search(rb'INTERNALDATE "([^"]+)"', meta).group(1).decode().replace("-", " ", 2)
     )
-    return internal.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return internal.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def fetch_unseen(account, password, is_seen):
@@ -119,7 +119,7 @@ def fetch_unseen(account, password, is_seen):
     with imaplib.IMAP4_SSL("imap.gmail.com", ssl_context=ssl.create_default_context(), timeout=60) as imap:
         imap.login(account, password)
         _ok(imap.select("INBOX", readonly=True))
-        since = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+        since = (datetime.now(UTC) - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
         uids = _ok(imap.uid("SEARCH", "SINCE", since))[0].split()
         if not uids:
             return []

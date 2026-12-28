@@ -1,5 +1,6 @@
 """Check every inbox once, sort what is new, and print everything flagged so far."""
 import os
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,8 +27,8 @@ def check(store, gmail_accounts, api_key, profile):
     problems, new, message_ids = [], [], set()
     for address, password in gmail_accounts:
         try:
-            unseen = mail.fetch_unseen(address, password, lambda gmail_id: store.is_done(address, gmail_id))
-        except Exception as error:
+            unseen = mail.fetch_unseen(address, password, partial(store.is_done, address))
+        except Exception as error:  # noqa: BLE001 - reported to the user, and the other inboxes still run
             problems.append(f"Could not read {address}: {error}")
             continue
         for m in unseen:
@@ -68,7 +69,9 @@ def summary(items):
 def main():
     here = Path(__file__).parent
     gmail_accounts = accounts(os.environ.get("GMAIL_ACCOUNTS", ""))
-    api_key = os.environ.get("GROQ_API_KEY") or exit("GROQ_API_KEY is not set")
+    api_key = os.environ.get("GROQ_API_KEY")
+    if not api_key:
+        raise SystemExit("GROQ_API_KEY is not set")
     profile = here / "profile.md"
     if not profile.exists():
         raise SystemExit("profile.md is missing. Copy profile.example.md to profile.md and edit it.")

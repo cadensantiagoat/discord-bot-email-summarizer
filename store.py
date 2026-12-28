@@ -1,6 +1,6 @@
 """Remembers which emails were handled and a short record of each flagged item. Never the email text."""
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS seen (
@@ -17,7 +17,7 @@ FIELDS = ("category", "title", "company", "location", "relocation", "deadline", 
 
 
 def _ago(days):
-    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
 
 
 class Store:
