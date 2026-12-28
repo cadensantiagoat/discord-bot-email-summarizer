@@ -1,0 +1,73 @@
+"""Remembers which emails were handled and a short record of each flagged item. Never the email text."""
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS seen (
+    account TEXT, gmail_id TEXT, message_id TEXT, attempts INTEGER DEFAULT 0, done INTEGER DEFAULT 0,
+    updated TEXT, PRIMARY KEY (account, gmail_id));
+CREATE INDEX IF NOT EXISTS seen_message ON seen (message_id);
+CREATE TABLE IF NOT EXISTS items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account TEXT, gmail_id TEXT, sender TEXT, subject TEXT, received TEXT,
+    category TEXT, title TEXT, company TEXT, location TEXT, relocation INTEGER,
+    deadline TEXT, reason TEXT, link TEXT);
+"""
+FIELDS = ("category", "title", "company", "location", "relocation", "deadline", "reason", "link")
+
+
+def _ago(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+
+class Store:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def is_done(self, account, gmail_id):
+        row = self.db.execute(
+            "SELECT done FROM seen WHERE account = ? AND gmail_id = ?", (account, gmail_id)).fetchone()
+        return bool(row and row["done"])
+
+    def is_duplicate(self, message_id):
+        """True if the same email was already handled, for example in the other account."""
+        return bool(message_id and self.db.execute(
+            "SELECT 1 FROM seen WHERE message_id = ? AND done = 1", (message_id,)).fetchone())
+
+    def attempts(self, mail):
+        row = self.db.execute("SELECT attempts FROM seen WHERE account = ? AND gmail_id = ?",
+                              (mail.account, mail.gmail_id)).fetchone()
+        return row["attempts"] if row else 0
+
+    def _mark(self, mail, done, failed):
+        self.db.execute(
+            """INSERT INTO seen (account, gmail_id, message_id, attempts, done, updated) VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT DO UPDATE SET attempts = attempts + excluded.attempts, done = excluded.done,
+               updated = excluded.updated""",
+            (mail.account, mail.gmail_id, mail.message_id, failed, done, _ago(0)))
+
+    def failed(self, mail):
+        with self.db:
+            self._mark(mail, 0, 1)
+
+    def finish(self, mail, items):
+        """Save the items and mark the email handled, together, so a crash can neither lose nor repeat them."""
+        with self.db:
+            self._mark(mail, 1, 0)
+            for item in items:
+                self.db.execute(
+                    f"INSERT INTO items (account, gmail_id, sender, subject, received, {', '.join(FIELDS)}) "
+                    f"VALUES ({', '.join('?' * (5 + len(FIELDS)))})",
+                    (mail.account, mail.gmail_id, mail.sender, mail.subject, mail.received,
+                     *(item[f] for f in FIELDS)))
+
+    def items_after(self, item_id):
+        return self.db.execute("SELECT * FROM items WHERE id > ? ORDER BY id", (item_id,)).fetchall()
+
+    def prune(self):
+        with self.db:
+            self.db.execute("DELETE FROM items WHERE received < ?", (_ago(365),))
+            # must outlive mail.LOOKBACK_DAYS, or old emails would be sorted again
+            self.db.execute("DELETE FROM seen WHERE updated < ?", (_ago(60),))
