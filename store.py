@@ -52,11 +52,20 @@ class Store:
         with self.db:
             self._mark(mail, 0, 1)
 
+    def _already_listed(self, item):
+        """True if the same job was flagged in the last 30 days, since job alerts repeat postings."""
+        return bool(item["company"] and item["category"] in ("opportunity", "maybe") and self.db.execute(
+            """SELECT 1 FROM items WHERE category IN ('opportunity', 'maybe') AND received > ?
+               AND lower(title) = lower(?) AND lower(company) = lower(?) AND location IS ?""",
+            (_ago(30), item["title"], item["company"], item["location"])).fetchone())
+
     def finish(self, mail, items):
         """Save the items and mark the email handled, together, so a crash can neither lose nor repeat them."""
         with self.db:
             self._mark(mail, 1, 0)
             for item in items:
+                if self._already_listed(item):
+                    continue
                 self.db.execute(
                     f"INSERT INTO items (account, gmail_id, sender, subject, received, {', '.join(FIELDS)}) "
                     f"VALUES ({', '.join('?' * (5 + len(FIELDS)))})",
