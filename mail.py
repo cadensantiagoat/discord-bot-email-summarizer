@@ -5,12 +5,14 @@ import email.utils
 import imaplib
 import re
 import ssl
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 
 LOOKBACK_DAYS = 14
 FETCH_BYTES = 300_000  # enough for the text; avoids downloading large attachments
+ALL_MAIL = '"[Gmail]/All Mail"'  # shortcut: the name on English accounts, look it up by its \All flag for others
 URL = re.compile(r"https?://[^\s<>\"')\]]+")
 
 
@@ -113,13 +115,47 @@ def _received(meta):
     return internal.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def fetch_unseen(account, password, is_seen):
-    """Return inbox mail from the last LOOKBACK_DAYS that `is_seen(gmail_id)` rejects, newest first."""
+@contextmanager
+def _open(account, password, folder):
     # imaplib does not check the server's certificate unless given a context
     with imaplib.IMAP4_SSL("imap.gmail.com", ssl_context=ssl.create_default_context(), timeout=60) as imap:
         imap.login(account, password)
-        _ok(imap.select("INBOX", readonly=True))
-        since = (datetime.now(UTC) - timedelta(days=LOOKBACK_DAYS)).strftime("%d-%b-%Y")
+        _ok(imap.select(folder, readonly=True))
+        yield imap
+
+
+def _download(imap, account, uid, size=FETCH_BYTES):
+    """Return one email, or None if it is gone."""
+    data = _ok(imap.uid("FETCH", uid, f"(X-GM-MSGID INTERNALDATE BODY.PEEK[]<0.{size}>)"))
+    if not isinstance(data[0], tuple):
+        return None
+    meta = b" ".join(d if isinstance(d, bytes) else d[0] for d in data)
+    gmail_id = re.search(rb"X-GM-MSGID (\d+)", meta).group(1).decode()
+    return parse(account, gmail_id, _received(meta), data[0][1])
+
+
+def fetch_one(account, password, gmail_id):
+    """Return one email by its Gmail id, or None if it was deleted."""
+    with _open(account, password, ALL_MAIL) as imap:
+        uids = _ok(imap.uid("SEARCH", "X-GM-MSGID", gmail_id))[0].split()
+        return _download(imap, account, uids[0].decode()) if uids else None
+
+
+def search(account, password, words, limit=5):
+    """Return the newest emails matching a Gmail search. Their text is cut short."""
+    # shortcut: drops accents and other non-ASCII letters, use an IMAP literal if that ever matters
+    words = re.sub(r'[^\x20-\x7e]|["\\]', " ", words).strip()
+    if not words:
+        return []
+    with _open(account, password, ALL_MAIL) as imap:
+        uids = _ok(imap.uid("SEARCH", "X-GM-RAW", f'"{words}"'))[0].split()[-limit:]
+        return [m for uid in reversed(uids) if (m := _download(imap, account, uid.decode(), 20_000))]
+
+
+def fetch_unseen(account, password, is_seen, days=LOOKBACK_DAYS, limit=None):
+    """Return inbox mail from the last `days` that `is_seen(gmail_id)` rejects, newest first, at most `limit`."""
+    with _open(account, password, "INBOX") as imap:
+        since = (datetime.now(UTC) - timedelta(days=days)).strftime("%d-%b-%Y")
         uids = _ok(imap.uid("SEARCH", "SINCE", since))[0].split()
         if not uids:
             return []
@@ -127,12 +163,5 @@ def fetch_unseen(account, password, is_seen):
         for line in _ok(imap.uid("FETCH", b",".join(uids).decode(), "(X-GM-MSGID)")):
             gmail_id, uid = re.search(rb"X-GM-MSGID (\d+)", line), re.search(rb"\bUID (\d+)", line)
             if gmail_id and uid and not is_seen(gmail_id.group(1).decode()):  # Gmail may add unrelated lines
-                new.append((uid.group(1).decode(), gmail_id.group(1).decode()))
-        mails = []
-        for uid, gmail_id in reversed(new):
-            data = _ok(imap.uid("FETCH", uid, f"(INTERNALDATE BODY.PEEK[]<0.{FETCH_BYTES}>)"))
-            if not isinstance(data[0], tuple):
-                continue  # deleted between the two fetches
-            meta = b" ".join(d if isinstance(d, bytes) else d[0] for d in data)
-            mails.append(parse(account, gmail_id, _received(meta), data[0][1]))
-        return mails
+                new.append(uid.group(1).decode())
+        return [m for uid in new[::-1][:limit] if (m := _download(imap, account, uid))]

@@ -1,9 +1,9 @@
 # Inbox Scout
 
-Reads your Gmail inboxes, picks out important emails and opportunities that fit `profile.md`, and prints a summary.
+Reads your Gmail inboxes, picks out important emails and opportunities that fit `profile.md`, and tells you about them on Discord.
 It opens mailboxes read-only and stores short records of flagged items, never the email text.
 
-The text of each new email is sent to Groq for sorting.
+The text of each new email is sent to Groq for sorting, and short summaries are sent to you through Discord.
 
 ## Set up
 1. Create a [Gmail app password](https://myaccount.google.com/apppasswords) for each account (needs 2-Step Verification).
@@ -12,7 +12,28 @@ The text of each new email is sent to Groq for sorting.
 3. `cp .env.example .env` and fill it in.
 4. `cp profile.example.md profile.md` and edit it to describe yourself. Git ignores it, so it stays private.
 
-## Run
+## Set up Discord
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application.
+   On its **Installation** page, set **Install Link** to **None**, which lets you make the bot private in the next step.
+2. On its **Bot** page, reset the token and put it in `.env` as `DISCORD_TOKEN`. Turn off **Public Bot**.
+   No privileged intents are needed.
+3. On its **OAuth2** page, generate a URL with the `bot` scope and no permissions. Open it and add the bot to a private
+   server of your own. Discord only lets a bot message people it shares a server with.
+4. In Discord, turn on **Settings > Advanced > Developer Mode**, right-click your own name, and choose **Copy User ID**.
+   Put it in `.env` as `DISCORD_USER_ID`.
+
+## Run the bot
+```bash
+uv run --env-file .env bot.py
+```
+It messages you privately, and answers only you:
+- a summary at 8 AM Pacific, even when there is nothing to report
+- urgent emails, checked every 15 minutes from 8 AM to 10 PM
+- answers to questions such as "tell me more about #3" or "find that job in Carlsbad"
+
+Older email is sorted a little each night at 3 AM, to stay within Groq's free limits.
+
+## Check once, without Discord
 ```bash
 uv run --env-file .env main.py
 ```

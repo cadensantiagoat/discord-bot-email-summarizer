@@ -47,13 +47,15 @@ class MailTests(unittest.TestCase):
                 return "OK", [b"7 8 9"]
             if args[1] == "(X-GM-MSGID)":
                 return "OK", [b"1 (X-GM-MSGID 70 UID 7)", b"2 (X-GM-MSGID 80 UID 8)", b"3 (X-GM-MSGID 90 UID 9)"]
-            return "OK", [(b'1 (UID 9 INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}',
+            return "OK", [(b'1 (X-GM-MSGID %d UID 9 INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}' % (int(args[0]) * 10),
                            b"Subject: S\n\nbody"), b")"]
         imap.uid.side_effect = uid
         mails = mail.fetch_unseen("me@gmail.com", "pw", lambda gmail_id: gmail_id == "80")
         self.assertEqual([m.gmail_id for m in mails], ["90", "70"])
         self.assertEqual(mails[0].received, "2026-12-27T10:00:00+00:00")
-        imap.select.assert_called_once_with("INBOX", readonly=True)
+        newest = mail.fetch_unseen("me@gmail.com", "pw", lambda gmail_id: False, limit=1)
+        self.assertEqual([m.gmail_id for m in newest], ["90"])
+        imap.select.assert_called_with("INBOX", readonly=True)
 
 
 class SorterTests(unittest.TestCase):
@@ -98,11 +100,11 @@ class SorterTests(unittest.TestCase):
         response = MagicMock()
         response.__enter__.return_value = io.BytesIO(
             json.dumps({"choices": [{"message": {"content": content}}]}).encode())
-        with patch("sorter.urllib.request.urlopen", return_value=response):
+        with patch("groq.urllib.request.urlopen", return_value=response):
             self.assertEqual(sorter.ask("k", "p", [make()]), {0: []})
         for code, expected in ((429, sorter.OutOfQuota), (400, sorter.BadAnswer), (401, RuntimeError)):
             error = urllib.error.HTTPError("u", code, "m", {}, io.BytesIO(b"why"))
-            with patch("sorter.urllib.request.urlopen", side_effect=error), self.assertRaises(expected):
+            with patch("groq.urllib.request.urlopen", side_effect=error), self.assertRaises(expected):
                 sorter.ask("k", "p", [make()])
 
 
@@ -115,7 +117,7 @@ class MainTests(unittest.TestCase):
         inboxes = {"a@gmail.com": [make("1", "<same>", "a@gmail.com")],
                    "b@gmail.com": [make("2", "<same>", "b@gmail.com")]}
 
-        def fetch(address, password, is_seen):
+        def fetch(address, password, is_seen, days, limit):
             if address not in inboxes:
                 raise OSError("login failed")
             return [m for m in inboxes[address] if not is_seen(m.gmail_id)]
