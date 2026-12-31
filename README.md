@@ -33,6 +33,27 @@ It messages you privately, and answers only you:
 
 Older email is sorted a little each night at 3 AM, to stay within Groq's free limits.
 
+## Run it on a server
+Keep the bot running in one place only, or both copies will message you. As a Docker Compose service, next to a clone of this repo:
+```yaml
+  email-scout:
+    build: ../discord-bot-email-summarizer
+    container_name: email-scout
+    environment:
+      - "GMAIL_ACCOUNTS=${GMAIL_ACCOUNTS}"
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - DISCORD_TOKEN=${DISCORD_TOKEN}
+      - DISCORD_USER_ID=${DISCORD_USER_ID}
+    volumes:
+      - ./email-scout/profile.md:/app/profile.md:ro
+      - ./email-scout/data:/data   # the database; must be writable by user 1000
+    read_only: true
+    cap_drop: [all]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+```
+Put the four secrets in the `.env` file next to `compose.yml`, then run `docker compose up -d --build email-scout`.
+
 ## Check once, without Discord
 ```bash
 uv run --env-file .env main.py
