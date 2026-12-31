@@ -21,16 +21,21 @@ PROMPT = """You sort one person's email. This is how they describe themselves an
 {profile}
 </profile>
 
-Return exactly one result per email, using its number. `items` lists what is worth showing them:
+For each email, fill in its own key with a list of what is worth showing them:
 - urgent: important, and waiting until tomorrow morning would cause harm.
 - important: something bad happens if they miss it.
-- opportunity: a job, research position, competition or similar that fits the profile and costs nothing.
-- maybe: you are unsure. Prefer maybe over leaving something out.
+- opportunity: a job, research position, competition or similar that clearly fits the profile and costs nothing.
+  A competition is judged on skill, such as a hackathon. Giveaways, sweepstakes, prize draws, fundraising
+  contests, surveys and product credits are not opportunities: leave them out.
+- maybe: it could fit, but the email leaves out something the profile depends on, such as the location or level.
+  Prefer maybe over leaving a possible fit out.
 - Nothing worth showing: return an empty list.
 An email normally gives at most one item. A bulk email with many listings gives one item per listing that
-fits, at most 3, best first. Skip listings the profile rules out.
+fits, at most 3, best first. Skip listings the profile rules out. If the profile asks for entry-level work, skip
+titles that show more experience, such as Senior, Staff, Principal, Lead, Manager, II or III.
 
-Fields: title is the job or a few words on the matter. reason is one short sentence. deadline is copied from
+Fields: title is the job or a few words on the matter. reason is one short sentence that
+states only what the email says: never call a job entry-level, remote or local unless the email does. deadline is copied from
 the email, or null. link is the number N of the [LN] marker that opens the posting, or null. relocation is
 true only if the profile says that place means relocating. Use null for anything the email does not say.
 
@@ -46,19 +51,16 @@ def _object(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
-SCHEMA = _object({"results": {"type": "array", "items": _object({
-    "email": {"type": "integer"},
-    "items": {"type": "array", "items": _object({
-        "category": {"type": "string", "enum": CATEGORIES},
-        "title": {"type": "string"},
-        "company": _nullable("string"),
-        "location": _nullable("string"),
-        "relocation": {"type": "boolean"},
-        "deadline": _nullable("string"),
-        "reason": {"type": "string"},
-        "link": _nullable("integer"),
-    })},
-})}})
+ITEMS = {"type": "array", "items": _object({
+    "category": {"type": "string", "enum": CATEGORIES},
+    "title": {"type": "string"},
+    "company": _nullable("string"),
+    "location": _nullable("string"),
+    "relocation": {"type": "boolean"},
+    "deadline": _nullable("string"),
+    "reason": {"type": "string"},
+    "link": _nullable("integer"),
+})}
 
 
 class OutOfQuota(Exception):
@@ -76,8 +78,10 @@ class BadAnswer(Exception):
 def ask(api_key, profile, mails):
     """Return {position in mails: raw items} for one batch."""
     emails = "\n\n".join(
-        f"=== EMAIL {n} ===\nFrom: {m.sender}\nSubject: {m.subject}\nReceived: {m.received}\n\n{m.text[:EMAIL_CHARS]}"
+        f"=== email_{n} ===\nFrom: {m.sender}\nSubject: {m.subject}\nReceived: {m.received}\n\n{m.text[:EMAIL_CHARS]}"
         for n, m in enumerate(mails))
+    # one required key per email, because given a plain list the model leaves some emails out
+    schema = _object({f"email_{n}": ITEMS for n in range(len(mails))})
     body = {
         "model": MODEL,
         "messages": [{"role": "system", "content": PROMPT.format(profile=profile)},
@@ -85,7 +89,7 @@ def ask(api_key, profile, mails):
         "reasoning_effort": "low",
         "max_completion_tokens": MAX_ANSWER_TOKENS,
         "response_format": {"type": "json_schema",
-                            "json_schema": {"name": "sorted_email", "strict": True, "schema": SCHEMA}},
+                            "json_schema": {"name": "sorted_email", "strict": True, "schema": schema}},
     }
     request = urllib.request.Request(URL, json.dumps(body).encode(), {
         "Authorization": f"Bearer {api_key}",
@@ -103,8 +107,8 @@ def ask(api_key, profile, mails):
             raise BadAnswer(detail) from error
         raise RuntimeError(f"Groq error {error.code}: {detail}") from error
     try:
-        results = json.loads(answer["choices"][0]["message"]["content"])["results"]
-        return {r["email"]: r["items"] for r in results}
+        results = json.loads(answer["choices"][0]["message"]["content"])
+        return {n: results[f"email_{n}"] for n in range(len(mails))}
     except (KeyError, IndexError, TypeError, ValueError) as error:
         raise BadAnswer(f"unreadable answer: {error!r}") from error
 
@@ -124,10 +128,10 @@ def _unsorted(mail):
 
 
 def batches(mails, attempts):
-    """Group emails to fit one request. One that failed before goes alone, so it cannot sink the others."""
+    """Group emails to fit one request. One that failed twice goes alone, so it cannot sink the others."""
     batch, size = [], 0
     for mail in mails:
-        if attempts(mail):
+        if attempts(mail) > 1:
             yield [mail]
             continue
         length = min(len(mail.text), EMAIL_CHARS) + 300

@@ -4,6 +4,7 @@ import io
 import json
 import unittest
 import urllib.error
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import mail
@@ -13,12 +14,12 @@ from store import Store
 
 
 def make(gmail_id="1", message_id="<a>", account="me@gmail.com", text="hello", links=()):
-    return mail.Mail(account, gmail_id, message_id, "Ann <ann@x.com>", "Hi", "2026-12-27T10:00:00+00:00",
+    return mail.Mail(account, gmail_id, message_id, "Ann <ann@x.com>", "Hi", datetime.now(UTC).isoformat(),
                      text, list(links))
 
 
-def item(category="opportunity", link=None):
-    return {"category": category, "title": "Data Engineer", "company": "Acme", "location": "Los Angeles",
+def item(category="opportunity", link=None, title="Data Engineer"):
+    return {"category": category, "title": title, "company": "Acme", "location": "Los Angeles",
             "relocation": True, "deadline": None, "reason": "Fits.", "link": link}
 
 
@@ -65,7 +66,8 @@ class SorterTests(unittest.TestCase):
             sorter.sort_all("key", "profile", mails, self.store, sleep=lambda s: None)
 
     def test_saves_items_and_only_uses_links_from_the_email(self):
-        self.sort([make(links=["https://x.com/1"])], return_value={0: [item(link=0), item(link=9), item(), item()]})
+        self.sort([make(links=["https://x.com/1"])], return_value={
+            0: [item(link=0), item(link=9, title="B"), item(title="C"), item(title="D")]})
         self.assertEqual([i["link"] for i in self.store.items_after(0)], ["https://x.com/1", None, None])
         self.assertTrue(self.store.is_done("me@gmail.com", "1"))
 
@@ -74,6 +76,10 @@ class SorterTests(unittest.TestCase):
             self.assertFalse(self.store.is_done("me@gmail.com", "1"))
             self.sort([make()], return_value={})
         self.assertEqual([i["category"] for i in self.store.items_after(0)], ["maybe"])
+
+    def test_repeated_posting_is_listed_once(self):
+        self.sort([make("1", "<1>"), make("2", "<2>")], return_value={0: [item()], 1: [item(), item(title="Other")]})
+        self.assertEqual([i["title"] for i in self.store.items_after(0)], ["Data Engineer", "Other"])
 
     def test_running_out_of_quota_keeps_the_rest_queued(self):
         long = "x" * sorter.EMAIL_CHARS
@@ -88,7 +94,7 @@ class SorterTests(unittest.TestCase):
         self.assertTrue(self.store.is_done("me@gmail.com", "1"))
 
     def test_ask_reads_answer_and_maps_errors(self):
-        content = json.dumps({"results": [{"email": 0, "items": []}]})
+        content = json.dumps({"email_0": []})
         response = MagicMock()
         response.__enter__.return_value = io.BytesIO(
             json.dumps({"choices": [{"message": {"content": content}}]}).encode())
