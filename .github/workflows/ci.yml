@@ -21,3 +21,4 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check --output-format github
       - run: uv run python -m unittest -v
+      - run: docker build .
