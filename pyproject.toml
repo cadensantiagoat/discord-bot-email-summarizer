@@ -3,7 +3,9 @@ name = "inbox-scout"
 version = "0.1.0"
 description = "Finds the important emails and opportunities in your inboxes"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "discord-py>=2.7.1",
+]
 
 [tool.ruff]
 line-length = 120

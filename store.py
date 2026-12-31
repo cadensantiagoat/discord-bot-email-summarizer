@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS items (
     account TEXT, gmail_id TEXT, sender TEXT, subject TEXT, received TEXT,
     category TEXT, title TEXT, company TEXT, location TEXT, relocation INTEGER,
     deadline TEXT, reason TEXT, link TEXT);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """
 FIELDS = ("category", "title", "company", "location", "relocation", "deadline", "reason", "link")
 
@@ -74,6 +75,29 @@ class Store:
 
     def items_after(self, item_id):
         return self.db.execute("SELECT * FROM items WHERE id > ? ORDER BY id", (item_id,)).fetchall()
+
+    def item(self, item_id):
+        return self.db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+
+    def items_since(self, days):
+        return self.db.execute("SELECT * FROM items WHERE received > ? ORDER BY id", (_ago(days),)).fetchall()
+
+    def search(self, words, days=None, limit=5):
+        """Return the newest items containing every word."""
+        words = [w.removesuffix("ing") for w in words.split()]  # so "engineering" also finds "engineer"
+        text = "title || ' ' || ifnull(company, '') || ' ' || ifnull(location, '') || ' ' || subject || ' ' || sender"
+        return self.db.execute(
+            f"SELECT * FROM items WHERE received > ? {f'AND {text} LIKE ? ' * len(words)}"
+            "ORDER BY received DESC LIMIT ?",
+            (_ago(days or 365), *(f"%{w}%" for w in words), limit)).fetchall()
+
+    def get(self, key, default=None):
+        row = self.db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set(self, key, value):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (key, str(value)))
 
     def prune(self):
         with self.db:

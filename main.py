@@ -22,12 +22,12 @@ def gmail_link(item):
     return f"https://mail.google.com/mail/u/?authuser={quote(item['account'])}#all/{int(item['gmail_id']):x}"
 
 
-def check(store, gmail_accounts, api_key, profile):
+def check(store, gmail_accounts, api_key, profile, days=mail.LOOKBACK_DAYS, limit=None):
     """Sort new mail from every account. Returns a list of problems; one bad account does not stop the rest."""
     problems, new, message_ids = [], [], set()
     for address, password in gmail_accounts:
         try:
-            unseen = mail.fetch_unseen(address, password, partial(store.is_done, address))
+            unseen = mail.fetch_unseen(address, password, partial(store.is_done, address), days, limit)
         except Exception as error:  # noqa: BLE001 - reported to the user, and the other inboxes still run
             problems.append(f"Could not read {address}: {error}")
             continue
@@ -66,7 +66,8 @@ def summary(items):
     return "\n".join(lines).strip() or "Nothing to report."
 
 
-def main():
+def settings():
+    """Return (database path, Gmail accounts, Groq key, profile), or exit saying what is missing."""
     here = Path(__file__).parent
     gmail_accounts = accounts(os.environ.get("GMAIL_ACCOUNTS", ""))
     api_key = os.environ.get("GROQ_API_KEY")
@@ -75,8 +76,13 @@ def main():
     profile = here / "profile.md"
     if not profile.exists():
         raise SystemExit("profile.md is missing. Copy profile.example.md to profile.md and edit it.")
-    store = Store(os.environ.get("DB_PATH", here / "inbox.db"))
-    problems = check(store, gmail_accounts, api_key, profile.read_text())
+    return os.environ.get("DB_PATH", here / "inbox.db"), gmail_accounts, api_key, profile.read_text()
+
+
+def main():
+    path, gmail_accounts, api_key, profile = settings()
+    store = Store(path)
+    problems = check(store, gmail_accounts, api_key, profile)
     store.prune()
     print(summary(store.items_after(0)))
     for problem in problems:
