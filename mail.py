@@ -20,6 +20,7 @@ URL = re.compile(r"https?://[^\s<>\"')\]]+")
 class Mail:
     account: str
     gmail_id: str
+    thread_id: str
     message_id: str
     sender: str
     subject: str
@@ -86,12 +87,13 @@ def extract_text(msg):
     return re.sub(r"\s*\n\s*", "\n", text).strip(), links
 
 
-def parse(account, gmail_id, received, raw):
+def parse(account, gmail_id, thread_id, received, raw):
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     text, links = extract_text(msg)
     return Mail(
         account=account,
         gmail_id=gmail_id,
+        thread_id=thread_id,
         message_id=str(msg.get("Message-ID", "")).strip(),
         sender=str(msg.get("From", "")),
         subject=str(msg.get("Subject", "")) or "(no subject)",
@@ -126,12 +128,13 @@ def _open(account, password, folder):
 
 def _download(imap, account, uid, size=FETCH_BYTES):
     """Return one email, or None if it is gone."""
-    data = _ok(imap.uid("FETCH", uid, f"(X-GM-MSGID INTERNALDATE BODY.PEEK[]<0.{size}>)"))
+    data = _ok(imap.uid("FETCH", uid, f"(X-GM-MSGID X-GM-THRID INTERNALDATE BODY.PEEK[]<0.{size}>)"))
     if not isinstance(data[0], tuple):
         return None
     meta = b" ".join(d if isinstance(d, bytes) else d[0] for d in data)
     gmail_id = re.search(rb"X-GM-MSGID (\d+)", meta).group(1).decode()
-    return parse(account, gmail_id, _received(meta), data[0][1])
+    thread_id = re.search(rb"X-GM-THRID (\d+)", meta).group(1).decode()
+    return parse(account, gmail_id, thread_id, _received(meta), data[0][1])
 
 
 def fetch_one(account, password, gmail_id):

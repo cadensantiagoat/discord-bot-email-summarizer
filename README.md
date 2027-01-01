@@ -22,6 +22,12 @@ The text of each new email is sent to Groq for sorting, and short summaries are 
 4. In Discord, turn on **Settings > Advanced > Developer Mode**, right-click your own name, and choose **Copy User ID**.
    Put it in `.env` as `DISCORD_USER_ID`.
 
+## Links to emails
+"Open email" links go through [docs/index.html](docs/index.html), served by GitHub Pages. It opens the Gmail app on an
+iPhone and Gmail in the browser everywhere else. The account and email number come after the `#` in the link, which
+browsers do not send to the server. If you fork this, turn on Pages for `main` and `/docs`, and change `OPEN_PAGE` in
+`main.py`.
+
 ## Run the bot
 ```bash
 uv run --env-file .env bot.py

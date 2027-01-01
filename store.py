@@ -26,6 +26,8 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if "thread_id" not in [c["name"] for c in self.db.execute("PRAGMA table_info(items)")]:
+            self.db.execute("ALTER TABLE items ADD COLUMN thread_id TEXT")
 
     def is_done(self, account, gmail_id):
         row = self.db.execute(
@@ -68,9 +70,9 @@ class Store:
                 if self._already_listed(item):
                     continue
                 self.db.execute(
-                    f"INSERT INTO items (account, gmail_id, sender, subject, received, {', '.join(FIELDS)}) "
-                    f"VALUES ({', '.join('?' * (5 + len(FIELDS)))})",
-                    (mail.account, mail.gmail_id, mail.sender, mail.subject, mail.received,
+                    f"INSERT INTO items (account, gmail_id, thread_id, sender, subject, received, {', '.join(FIELDS)}) "
+                    f"VALUES ({', '.join('?' * (6 + len(FIELDS)))})",
+                    (mail.account, mail.gmail_id, mail.thread_id, mail.sender, mail.subject, mail.received,
                      *(item[f] for f in FIELDS)))
 
     def items_after(self, item_id):

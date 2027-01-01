@@ -8,6 +8,7 @@ import mail
 import sorter
 from store import Store
 
+OPEN_PAGE = "https://cadensantiagoat.github.io/discord-bot-email-summarizer/"
 HEADINGS = {"urgent": "URGENT", "important": "IMPORTANT", "opportunity": "OPPORTUNITIES", "maybe": "MAYBE"}
 
 
@@ -18,8 +19,10 @@ def accounts(setting):
     return [(address.strip(), password.replace(" ", "")) for address, _, password in pairs]
 
 
-def gmail_link(item):
-    return f"https://mail.google.com/mail/u/?authuser={quote(item['account'])}#all/{int(item['gmail_id']):x}"
+def gmail_link(account, gmail_id, thread_id):
+    """Link to docs/index.html, which opens the Gmail app on an iPhone and the browser elsewhere."""
+    # a conversation's id is its first message's id, a good guess for items saved before thread ids were
+    return f"{OPEN_PAGE}#{quote(account)}/{gmail_id}/{thread_id or gmail_id}"
 
 
 def check(store, gmail_accounts, api_key, profile, days=mail.LOOKBACK_DAYS, limit=None):
@@ -60,7 +63,7 @@ def summary(items):
             lines.append(f"#{i['id']} " + " | ".join(filter(None, [i["title"], i["company"], place])))
             lines.append(f"   {i['reason']}" + (f" Deadline: {i['deadline']}" if i["deadline"] else ""))
             lines.append(f"   From {i['sender']}: {i['subject']}")
-            lines.append(f"   Email: {gmail_link(i)}")
+            lines.append(f"   Email: {gmail_link(i['account'], i['gmail_id'], i['thread_id'])}")
             if i["link"]:
                 lines.append(f"   Posting: {i['link']}")
     return "\n".join(lines).strip() or "Nothing to report."

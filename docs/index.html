@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Open email</title>
+<style>
+  body { font: 18px system-ui; margin: 20vh auto 0; max-width: 20rem; padding: 0 1rem; text-align: center; color-scheme: light dark }
+  a { display: block; margin: 1rem 0; padding: .9rem; border: 1px solid; border-radius: .6rem }
+</style>
+<p id="status">Opening your email…</p>
+<a id="app" hidden>Open in the Gmail app</a>
+<a id="web" hidden>Open in the browser</a>
+<script>
+  // Link format: #<account>/<message id>/<thread id>. Browsers never send the part after # to the server.
+  const parts = location.hash.slice(1).split("/")
+  const account = decodeURIComponent(parts[0])
+  const ok = /^[^\s@/]+@[^\s@/]+$/.test(account) && /^\d+$/.test(parts[1]) && /^\d+$/.test(parts[2])
+  if (!ok) {
+    document.getElementById("status").textContent = "This link is incomplete."
+  } else {
+    const user = encodeURIComponent(account)
+    const web = `https://mail.google.com/mail/u/?authuser=${user}#all/${BigInt(parts[1]).toString(16)}`
+    // Undocumented by Google, so it may change: https://alexhaslam.dev/posts/ios_deep_links/
+    const app = `googlegmail://conversation/?conversationID=thread-f:${parts[2]}&account=${user}`
+    // iPads say they are Macs, but Macs have no touch screen
+    const ios = /iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+    if (ios) {
+      // the buttons stay on screen in case the phone wants a tap first, or has no Gmail app
+      for (const [id, url] of [["app", app], ["web", web]]) {
+        document.getElementById(id).href = url
+        document.getElementById(id).hidden = false
+      }
+      location.href = app
+    } else {
+      location.replace(web)
+    }
+  }
+</script>
+</html>

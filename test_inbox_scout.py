@@ -2,6 +2,8 @@ import email
 import email.policy
 import io
 import json
+import sqlite3
+import tempfile
 import unittest
 import urllib.error
 from datetime import UTC, datetime
@@ -10,11 +12,11 @@ from unittest.mock import MagicMock, patch
 import mail
 import main
 import sorter
-from store import Store
+from store import SCHEMA, Store
 
 
 def make(gmail_id="1", message_id="<a>", account="me@gmail.com", text="hello", links=()):
-    return mail.Mail(account, gmail_id, message_id, "Ann <ann@x.com>", "Hi", datetime.now(UTC).isoformat(),
+    return mail.Mail(account, gmail_id, "7" + gmail_id, message_id, "Ann <ann@x.com>", "Hi", datetime.now(UTC).isoformat(),
                      text, list(links))
 
 
@@ -47,7 +49,7 @@ class MailTests(unittest.TestCase):
                 return "OK", [b"7 8 9"]
             if args[1] == "(X-GM-MSGID)":
                 return "OK", [b"1 (X-GM-MSGID 70 UID 7)", b"2 (X-GM-MSGID 80 UID 8)", b"3 (X-GM-MSGID 90 UID 9)"]
-            return "OK", [(b'1 (X-GM-MSGID %d UID 9 INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}' % (int(args[0]) * 10),
+            return "OK", [(b'1 (X-GM-MSGID %d X-GM-THRID 5 UID 9 INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}' % (int(args[0]) * 10),
                            b"Subject: S\n\nbody"), b")"]
         imap.uid.side_effect = uid
         mails = mail.fetch_unseen("me@gmail.com", "pw", lambda gmail_id: gmail_id == "80")
@@ -135,8 +137,22 @@ class MainTests(unittest.TestCase):
         self.store.finish(make("255"), [item()])
         text = main.summary(self.store.items_after(0))
         self.assertIn("OPPORTUNITIES\n#1 Data Engineer | Acme | Los Angeles (relocation)", text)
-        self.assertIn("#all/ff", text)
+        self.assertIn("#me%40gmail.com/255/7255", text)
         self.assertEqual(main.summary([]), "Nothing to report.")
+
+    def test_items_saved_before_thread_ids_still_open(self):
+        with tempfile.NamedTemporaryFile() as file:
+            old = sqlite3.connect(file.name)
+            old.executescript(SCHEMA)
+            old.execute("INSERT INTO items (account, gmail_id) VALUES ('me@gmail.com', '255')")
+            old.commit()
+            old.close()
+            for _ in range(2):  # the second start must not add the column again
+                store = Store(file.name)
+                row = store.item(1)
+                store.db.close()
+        link = main.gmail_link(row["account"], row["gmail_id"], row["thread_id"])
+        self.assertTrue(link.endswith("#me%40gmail.com/255/255"))
 
     def test_accounts(self):
         self.assertEqual(main.accounts("a@x.com:ab cd, b@x.com:ef"), [("a@x.com", "abcd"), ("b@x.com", "ef")])

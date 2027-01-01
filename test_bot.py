@@ -86,13 +86,13 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Which one?", await self.reply(action="details", number=99))
 
     async def test_email_link(self):
-        self.assertIn("#all/ff", await self.reply(action="email", number=1))
+        self.assertIn("/255/7255", await self.reply(action="email", number=1))
 
     async def test_search_uses_records_then_gmail(self):
         with patch("mail.search", return_value=[make("16", text="")]) as search:
             self.assertIn("#1 Data Engineer", await self.reply(action="search", words="engineering acme"))
             search.assert_not_called()
-            self.assertIn("#all/10", await self.reply(action="search", words="nurse"))
+            self.assertIn("/16/716", await self.reply(action="search", words="nurse"))
 
     async def test_out_of_quota(self):
         with patch("groq.complete", side_effect=groq.OutOfQuota(90)):
