@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS items (
     account TEXT, gmail_id TEXT, sender TEXT, subject TEXT, received TEXT,
     category TEXT, title TEXT, company TEXT, location TEXT, relocation INTEGER,
     deadline TEXT, reason TEXT, link TEXT);
+CREATE TABLE IF NOT EXISTS chunks (
+    account TEXT, gmail_id TEXT, n INTEGER, received TEXT, vector BLOB, PRIMARY KEY (account, gmail_id, n));
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """
 FIELDS = ("category", "title", "company", "location", "relocation", "deadline", "reason", "link")
@@ -93,6 +95,18 @@ class Store:
             "ORDER BY received DESC LIMIT ?",
             (_ago(days or 365), *(f"%{w}%" for w in words), limit)).fetchall()
 
+    def is_indexed(self, account, gmail_id):
+        return bool(self.db.execute(
+            "SELECT 1 FROM chunks WHERE account = ? AND gmail_id = ?", (account, gmail_id)).fetchone())
+
+    def add_vectors(self, mail, vectors):
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO chunks VALUES (?, ?, ?, ?, ?)",
+                                [(mail.account, mail.gmail_id, n, mail.received, v) for n, v in enumerate(vectors)])
+
+    def vectors(self, days):
+        return self.db.execute("SELECT * FROM chunks WHERE received > ?", (_ago(days),)).fetchall()
+
     def get(self, key, default=None):
         row = self.db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
@@ -106,3 +120,5 @@ class Store:
             self.db.execute("DELETE FROM items WHERE received < ?", (_ago(365),))
             # must outlive mail.LOOKBACK_DAYS, or old emails would be sorted again
             self.db.execute("DELETE FROM seen WHERE updated < ?", (_ago(60),))
+            # a little longer than rag.DAYS, or emails at the edge would be indexed again and again
+            self.db.execute("DELETE FROM chunks WHERE received < ?", (_ago(92),))

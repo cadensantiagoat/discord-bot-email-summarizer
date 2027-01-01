@@ -39,6 +39,12 @@ class MailTests(unittest.TestCase):
             b"Content-Type: text/plain; charset=nope\n\nGo https://x.com/a now", policy=email.policy.default)
         self.assertEqual(mail.extract_text(msg), ("Go [L0] now", ["https://x.com/a"]))
 
+    def test_readers_own_linkedin_headline_is_removed(self):
+        msg = email.message_from_string(
+            "Content-Type: text/plain\n\nNurse job\nThis email was intended for Ann (SQL | Python)\nHelp",
+            policy=email.policy.default)
+        self.assertNotIn("SQL", mail.extract_text(msg)[0])
+
     @patch("mail.imaplib.IMAP4_SSL")
     def test_fetch_is_read_only_newest_first_and_skips_seen(self, ssl_class):
         imap = ssl_class.return_value.__enter__.return_value
@@ -49,8 +55,9 @@ class MailTests(unittest.TestCase):
                 return "OK", [b"7 8 9"]
             if args[1] == "(X-GM-MSGID)":
                 return "OK", [b"1 (X-GM-MSGID 70 UID 7)", b"2 (X-GM-MSGID 80 UID 8)", b"3 (X-GM-MSGID 90 UID 9)"]
-            return "OK", [(b'1 (X-GM-MSGID %d X-GM-THRID 5 UID 9 INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}' % (int(args[0]) * 10),
-                           b"Subject: S\n\nbody"), b")"]
+            return "OK", [part for n in sorted(args[0].split(",")) for part in (  # Gmail answers in its own order
+                (b'1 (X-GM-MSGID %d X-GM-THRID 5 UID %d INTERNALDATE "27-Dec-2026 02:00:00 -0800" BODY[]<0> {9}'
+                 % (int(n) * 10, int(n)), b"Subject: S\n\nbody"), b")")]
         imap.uid.side_effect = uid
         mails = mail.fetch_unseen("me@gmail.com", "pw", lambda gmail_id: gmail_id == "80")
         self.assertEqual([m.gmail_id for m in mails], ["90", "70"])

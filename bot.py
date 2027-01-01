@@ -13,6 +13,8 @@ from discord.ext import tasks
 import groq
 import mail
 import main
+import rag
+import sorter
 from store import Store
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -21,25 +23,30 @@ FIRST_CHECK, SUMMARY, QUIET, BACKLOG_HOUR = time(7, 30), time(8), time(22), 3
 DAY_CHECK = {"days": 1, "limit": 20}
 NIGHT_CHECK = {"days": mail.LOOKBACK_DAYS, "limit": 40}
 CHAT_MODEL = "openai/gpt-oss-20b"  # has its own daily limit, so questions do not use up the sorting
+ANSWER_MODELS = (sorter.MODEL, CHAT_MODEL)  # the first is better with dates, the second is for when it runs out
 DETAIL_CHARS = 14_000
+SIMILAR = 3  # emails found by meaning that are added to a Gmail search
 HEADINGS = {"urgent": "🚨 Urgent", "important": "❗ Important", "opportunity": "💼 Opportunities", "maybe": "🤔 Maybe"}
 HELP = """You can ask me things like:
 • Tell me more about #3
 • Take me to the email for #3
 • Find that data engineering job in Carlsbad
+• Which jobs mention SQL?
 • What did I get today?"""
 
 ROUTER = """Turn the user's message to their email assistant into one action.
 - details: they want to know something about one flagged item. Set number.
 - email: they want to open or be taken to the email or posting of one item. Set number.
-- search: they are looking for a past posting or email. Set words to the one to three most distinctive keywords,
+- search: they want to find one particular posting or email. Set words to the one to three most distinctive keywords,
   such as a job title, company or city. Leave out filler such as job, posting, email and dates.
-- list: they want to see what was flagged recently. Set days: today is 1, this week is 7.
+- ask: they ask a question that takes reading emails to answer, or that covers several emails, such as which jobs
+  need a skill, which events are still open, what deadlines are coming up, or what someone said.
+- list: they want everything that was flagged recently, with no other condition. Set days: today is 1, this week is 7.
 - help: anything else.
-number is the item number they mean. "it" or "that one" means item {last}. days limits a search or list to that
-many days back, or null. Set everything that does not apply to null."""
+number is the item number they mean. "it" or "that one" means item {last}. days limits a search, ask
+or list to emails received that many days back, or null. Set everything that does not apply to null."""
 ROUTE = groq.strict_object({
-    "action": {"type": "string", "enum": ["details", "email", "search", "list", "help"]},
+    "action": {"type": "string", "enum": ["details", "email", "search", "ask", "list", "help"]},
     "number": groq.nullable("integer"), "words": groq.nullable("string"), "days": groq.nullable("integer")})
 
 DETAILS = """Answer the user's question about one item in an email, using only the email. If they just want to know more,
@@ -72,6 +79,12 @@ def show(item, longest_link=200):
     if item["deadline"]:
         lines.append(f"⏰ {plain(item['deadline'], 100)}")
     return "\n".join([*lines, " · ".join(links)])
+
+
+def show_mail(m):
+    received = datetime.fromisoformat(m.received).astimezone(ZONE)
+    url = main.gmail_link(m.account, m.gmail_id, m.thread_id)
+    return f"**{plain(m.subject)}**\n{plain(m.sender)} · {received:%b %-d, %Y} · {link('Open email', url)}"
 
 
 def grouped(items):
@@ -138,7 +151,9 @@ class Assistant:
             if route["action"] in ("details", "email"):
                 return await self._about(route, text)
             if route["action"] == "search" and route["words"]:
-                return await self._search(route)
+                return await self._search(route, text) or await self._ask(route, text)
+            if route["action"] == "ask":
+                return await self._ask(route, text)
             if route["action"] == "list":
                 days = min(max(route["days"] or 1, 1), 365)
                 return grouped(self.store.items_since(days)) or ["Nothing was flagged in that time."]
@@ -159,9 +174,10 @@ class Assistant:
                       f"From: {plain(item['sender'])}\nAccount: {plain(item['account'])}")
             return [full, backup]
         password = dict(self.gmail_accounts).get(item["account"])
-        email = password and await asyncio.to_thread(mail.fetch_one, item["account"], password, item["gmail_id"])
-        if not email:
+        emails = password and await asyncio.to_thread(mail.fetch_many, item["account"], password, [item["gmail_id"]])
+        if not emails:
             return [full, "The email itself is gone, so this short record is all I have."]
+        email = emails[0]
         # a bulk email can be long, so start near the item asked about
         start = max(0, email.text.lower().find(item["title"].lower()) - 1000)
         answer = await asyncio.to_thread(
@@ -170,21 +186,49 @@ class Assistant:
             f"Subject: {email.subject}\n\n{email.text[start:start + DETAIL_CHARS]}", 1500)
         return [full, re.sub(r"https?://\S+", "(link)", answer or "I found nothing more in the email.")]
 
-    async def _search(self, route):
+    async def _search(self, route, question):
         found = self.store.search(route["words"], route["days"])
         if found:
             self.last = found[0]["id"]
             return [show(i) for i in found]
-        blocks = []
         words = route["words"] + (f" newer_than:{max(route['days'], 1)}d" if route["days"] else "")
+        exact = [m for address, password in self.gmail_accounts
+                 for m in await asyncio.to_thread(mail.search, address, password, words)]
+        if not exact:
+            return None
+        shown = {(m.account, m.gmail_id) for m in exact}
+        # Gmail also returns emails that merely contain the words somewhere, so add the closest by meaning
+        similar = [m for m, _ in await self._closest(route, question) if (m.account, m.gmail_id) not in shown][:SIMILAR]
+        return [f"I hadn't flagged anything for “{plain(route['words'])}”, but Gmail has:", *map(show_mail, exact),
+                *(["These are close in meaning:", *map(show_mail, similar)] if similar else [])]
+
+    async def _closest(self, route, question):
+        """Return [(email, chunk numbers)] for the emails closest in meaning to the question."""
+        rows = self.store.vectors(min(max(route["days"] or rag.DAYS, 1), rag.DAYS))
+        closest = await asyncio.to_thread(rag.nearest, rows, question[:1000])
+        emails = {}
         for address, password in self.gmail_accounts:
-            for m in await asyncio.to_thread(mail.search, address, password, words):
-                received = datetime.fromisoformat(m.received).astimezone(ZONE)
-                url = main.gmail_link(m.account, m.gmail_id, m.thread_id)
-                blocks.append(f"**{plain(m.subject)}**\n{plain(m.sender)} · {received:%b %-d, %Y}\n"
-                              f"{link('Open email', url)}")
-        looked = f"for “{plain(route['words'])}”"
-        return [f"I hadn't flagged anything {looked}, but Gmail has:", *blocks] if blocks else [f"Nothing {looked}."]
+            if ids := [gmail_id for account, gmail_id, _ in closest if account == address]:
+                for m in await asyncio.to_thread(mail.fetch_many, address, password, ids):
+                    emails[address, m.gmail_id] = m
+        return [(emails[account, gmail_id], n) for account, gmail_id, n in closest if (account, gmail_id) in emails]
+
+    async def _ask(self, route, question):
+        """Answer from the emails closest in meaning to the question."""
+        found = await self._closest(route, question)
+        excerpts = ["\n\n".join(rag.chunks(m)[n] for n in numbers) for m, numbers in found]
+        if not found:
+            return ["I found no emails about that. I may still be reading through your older email."]
+        for model in ANSWER_MODELS:
+            try:
+                answer, used = await asyncio.to_thread(
+                    rag.answer, self.api_key, model, question[:1000], excerpts, f"{datetime.now(ZONE):%A, %B %-d, %Y}")
+                break
+            except groq.OutOfQuota:
+                if model == ANSWER_MODELS[-1]:
+                    raise
+        sources = [f"[{n + 1}] {show_mail(found[n][0])}" for n in used]
+        return [re.sub(r"https?://\S+", "(link)", answer or "I found nothing about that in your email."), *sources]
 
 
 class Bot(discord.Client):
@@ -198,6 +242,7 @@ class Bot(discord.Client):
 
     async def setup_hook(self):
         self.every_quarter_hour.start()
+        self.keep_index.start()
 
     async def check(self, **scope):
         def run():
@@ -217,6 +262,20 @@ class Bot(discord.Client):
     async def every_quarter_hour(self):
         try:
             await tick(datetime.now(ZONE), self.store, self.check, self.message_owner)
+        except Exception:  # noqa: BLE001 - one failure must not end the schedule
+            traceback.print_exc()
+
+    @tasks.loop(minutes=15)
+    async def keep_index(self):
+        """Index new email. The first run covers 90 days and can take an hour, so it never holds up the alerts."""
+        def run():
+            store = Store(self.path)
+            try:
+                rag.index(store, self.check_with[0])
+            finally:
+                store.db.close()
+        try:
+            await asyncio.to_thread(run)
         except Exception:  # noqa: BLE001 - one failure must not end the schedule
             traceback.print_exc()
 

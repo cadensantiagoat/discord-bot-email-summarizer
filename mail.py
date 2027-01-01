@@ -84,7 +84,9 @@ def extract_text(msg):
         links = []
         text = URL.sub(lambda m: f"[L{_index(links, m.group())}]", body)
     text = re.sub(r"[^\S\n]+", " ", text)
-    return re.sub(r"\s*\n\s*", "\n", text).strip(), links
+    text = re.sub(r"\s*\n\s*", "\n", text).strip()
+    # LinkedIn prints the reader's own headline here, which would pass for a job's requirements
+    return re.sub(r"^This email was intended for .*", "", text, flags=re.MULTILINE), links
 
 
 def parse(account, gmail_id, thread_id, received, raw):
@@ -126,22 +128,26 @@ def _open(account, password, folder):
         yield imap
 
 
-def _download(imap, account, uid, size=FETCH_BYTES):
-    """Return one email, or None if it is gone."""
-    data = _ok(imap.uid("FETCH", uid, f"(X-GM-MSGID X-GM-THRID INTERNALDATE BODY.PEEK[]<0.{size}>)"))
-    if not isinstance(data[0], tuple):
-        return None
-    meta = b" ".join(d if isinstance(d, bytes) else d[0] for d in data)
-    gmail_id = re.search(rb"X-GM-MSGID (\d+)", meta).group(1).decode()
-    thread_id = re.search(rb"X-GM-THRID (\d+)", meta).group(1).decode()
-    return parse(account, gmail_id, thread_id, _received(meta), data[0][1])
+def _download(imap, account, uids, size=FETCH_BYTES):
+    """Return these emails in the order given, leaving out any that are gone."""
+    found = {}
+    for start in range(0, len(uids), 25):
+        data = _ok(imap.uid("FETCH", ",".join(uids[start:start + 25]),
+                            f"(X-GM-MSGID X-GM-THRID INTERNALDATE BODY.PEEK[]<0.{size}>)"))
+        for part, after in zip(data, [*data[1:], b""], strict=True):
+            if isinstance(part, tuple):
+                meta = part[0] + b" " + (after if isinstance(after, bytes) else b"")
+                uid, gmail_id, thread_id = (re.search(rb"\b%s (\d+)" % name, meta).group(1).decode()
+                                            for name in (b"UID", b"X-GM-MSGID", b"X-GM-THRID"))
+                found[uid] = parse(account, gmail_id, thread_id, _received(meta), part[1])
+    return [found[uid] for uid in uids if uid in found]
 
 
-def fetch_one(account, password, gmail_id):
-    """Return one email by its Gmail id, or None if it was deleted."""
+def fetch_many(account, password, gmail_ids):
+    """Return these emails by Gmail id, leaving out any that were deleted."""
     with _open(account, password, ALL_MAIL) as imap:
-        uids = _ok(imap.uid("SEARCH", "X-GM-MSGID", gmail_id))[0].split()
-        return _download(imap, account, uids[0].decode()) if uids else None
+        uids = [uid.decode() for i in gmail_ids for uid in _ok(imap.uid("SEARCH", "X-GM-MSGID", i))[0].split()]
+        return _download(imap, account, uids)
 
 
 def search(account, password, words, limit=5):
@@ -152,19 +158,18 @@ def search(account, password, words, limit=5):
         return []
     with _open(account, password, ALL_MAIL) as imap:
         uids = _ok(imap.uid("SEARCH", "X-GM-RAW", f'"{words}"'))[0].split()[-limit:]
-        return [m for uid in reversed(uids) if (m := _download(imap, account, uid.decode(), 20_000))]
+        return _download(imap, account, [uid.decode() for uid in reversed(uids)], 20_000)
 
 
-def fetch_unseen(account, password, is_seen, days=LOOKBACK_DAYS, limit=None):
-    """Return inbox mail from the last `days` that `is_seen(gmail_id)` rejects, newest first, at most `limit`."""
-    with _open(account, password, "INBOX") as imap:
+def fetch_unseen(account, password, is_seen, days=LOOKBACK_DAYS, limit=None, folder="INBOX"):
+    """Return mail from the last `days` that `is_seen(gmail_id)` rejects, newest first, at most `limit`."""
+    with _open(account, password, folder) as imap:
         since = (datetime.now(UTC) - timedelta(days=days)).strftime("%d-%b-%Y")
         uids = _ok(imap.uid("SEARCH", "SINCE", since))[0].split()
-        if not uids:
-            return []
         new = []
-        for line in _ok(imap.uid("FETCH", b",".join(uids).decode(), "(X-GM-MSGID)")):
-            gmail_id, uid = re.search(rb"X-GM-MSGID (\d+)", line), re.search(rb"\bUID (\d+)", line)
-            if gmail_id and uid and not is_seen(gmail_id.group(1).decode()):  # Gmail may add unrelated lines
-                new.append(uid.group(1).decode())
-        return [m for uid in new[::-1][:limit] if (m := _download(imap, account, uid))]
+        for start in range(0, len(uids), 500):  # Gmail refuses very long commands
+            for line in _ok(imap.uid("FETCH", b",".join(uids[start:start + 500]).decode(), "(X-GM-MSGID)")):
+                gmail_id, uid = re.search(rb"X-GM-MSGID (\d+)", line or b""), re.search(rb"\bUID (\d+)", line or b"")
+                if gmail_id and uid and not is_seen(gmail_id.group(1).decode()):  # Gmail may add unrelated lines
+                    new.append(uid.group(1).decode())
+        return _download(imap, account, new[::-1][:limit])

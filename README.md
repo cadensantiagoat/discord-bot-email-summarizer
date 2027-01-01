@@ -1,9 +1,11 @@
 # Inbox Scout
 
 Reads your Gmail inboxes, picks out important emails and opportunities that fit `profile.md`, and tells you about them on Discord.
-It opens mailboxes read-only and stores short records of flagged items, never the email text.
+It opens mailboxes read-only and stores short records of flagged items, never the email text. To search by meaning, it
+also stores a list of numbers (an embedding) for each part of each email from the last 90 days.
 
-The text of each new email is sent to Groq for sorting, and short summaries are sent to you through Discord.
+The text of each new email is sent to Groq for sorting, parts of up to eight emails are sent when you ask a question
+across your email, and short summaries are sent to you through Discord.
 
 ## Set up
 1. Create a [Gmail app password](https://myaccount.google.com/apppasswords) for each account (needs 2-Step Verification).
@@ -35,9 +37,23 @@ uv run --env-file .env bot.py
 It messages you privately, and answers only you:
 - a summary at 8 AM Pacific, even when there is nothing to report
 - urgent emails, checked every 15 minutes from 8 AM to 10 PM
-- answers to questions such as "tell me more about #3" or "find that job in Carlsbad"
+- answers to questions such as "tell me more about #3", "find that job in Carlsbad" or "which jobs mention SQL?"
 
 Older email is sorted a little each night at 3 AM, to stay within Groq's free limits.
+
+## How it finds things
+For each question, a small model on Groq picks one of these:
+- **One flagged item** (#3): looks it up by number.
+- **One particular posting:** matches keywords in flagged items, then in Gmail. When it has to use Gmail, it also
+  shows the three closest emails by meaning.
+- **A question across emails:** retrieval-augmented generation (RAG). [rag.py](rag.py) finds the eight email sections
+  closest in meaning, and the model answers from those only and says which emails it used.
+
+Embeddings are made on your own machine by `BAAI/bge-small-en-v1.5`. The first run indexes 90 days of email in the
+background, which can take an hour or more.
+
+To measure keyword search against search by meaning on your own email, copy `eval.example.json` to `eval.json` (ignored
+by Git), write your own questions, and run `uv run --env-file .env evaluate.py`.
 
 ## Run it on a server
 Keep the bot running in one place only, or both copies will message you. As a Docker Compose service, next to a clone of this repo:
