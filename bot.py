@@ -61,7 +61,7 @@ def link(label, url):
 def show(item, longest_link=200):
     """Format one item. Long tracking links are left out of lists, where they would fill whole messages."""
     place = item["location"] and item["location"] + (" (relocation)" if item["relocation"] else "")
-    links = [link("Open email", main.gmail_link(item))]
+    links = [link("Open email", main.gmail_link(item["account"], item["gmail_id"], item["thread_id"]))]
     if item["link"] and len(item["link"]) <= longest_link:
         # the site's name is shown because a posting link comes from a stranger
         links.append(link(f"Posting on {plain(urlsplit(item['link']).hostname or 'unknown site', 60)}", item["link"]))
@@ -180,7 +180,7 @@ class Assistant:
         for address, password in self.gmail_accounts:
             for m in await asyncio.to_thread(mail.search, address, password, words):
                 received = datetime.fromisoformat(m.received).astimezone(ZONE)
-                url = main.gmail_link({"account": m.account, "gmail_id": m.gmail_id})
+                url = main.gmail_link(m.account, m.gmail_id, m.thread_id)
                 blocks.append(f"**{plain(m.subject)}**\n{plain(m.sender)} · {received:%b %-d, %Y}\n"
                               f"{link('Open email', url)}")
         looked = f"for “{plain(route['words'])}”"
