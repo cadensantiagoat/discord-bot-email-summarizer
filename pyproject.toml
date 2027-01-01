@@ -5,6 +5,7 @@ description = "Finds the important emails and opportunities in your inboxes"
 requires-python = ">=3.13"
 dependencies = [
     "discord-py>=2.7.1",
+    "fastembed>=0.10.1",
 ]
 
 [tool.ruff]

@@ -1,5 +1,6 @@
 .env
 profile.md
+eval.json
 *.db
 *.db-*
 __pycache__/

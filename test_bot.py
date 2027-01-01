@@ -2,14 +2,44 @@ import unittest
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
+import numpy as np
+
 import bot
 import groq
+import rag
 from store import Store
 from test_inbox_scout import item, make
 
 
 def at(hour, minute=0, day=30):
     return datetime(2026, 12, day, hour, minute, tzinfo=bot.ZONE)
+
+
+def vector(*numbers):
+    return np.array(numbers, np.float32).tobytes()
+
+
+class FakeModel:
+    def embed(self, texts, batch_size=None):
+        return (np.array([1, 0], np.float32) for _ in texts)
+
+
+class IndexTests(unittest.TestCase):
+    def test_each_email_is_indexed_once_and_old_ones_are_dropped(self):
+        store = Store(":memory:")
+        self.addCleanup(store.db.close)
+        long, old = make("1", text="a" * 50_000), make("2")
+        old.received = "2020-01-01T00:00:00+00:00"
+        mails = [long, old]
+
+        def fetch(address, password, is_seen, days, size, folder):
+            return [m for m in mails if not is_seen(m.gmail_id)][:size]
+        with patch("rag._model", return_value=FakeModel()), patch("mail.fetch_unseen", side_effect=fetch):
+            rag.index(store, [("me@gmail.com", "pw")], size=1)
+        self.assertEqual(len(store.vectors(90)), rag.MAX_CHUNKS)
+        self.assertTrue(store.is_indexed("me@gmail.com", "2"))
+        store.prune()
+        self.assertFalse(store.is_indexed("me@gmail.com", "2"))
 
 
 class TickTests(unittest.IsolatedAsyncioTestCase):
@@ -74,14 +104,14 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
             return "\n".join(await self.assistant.reply("question"))
 
     async def test_details_reads_the_email_and_drops_links(self):
-        with patch("mail.fetch_one", return_value=make(text="Pays $50")) as fetch:
+        with patch("mail.fetch_many", return_value=[make(text="Pays $50")]) as fetch:
             text = await self.reply("Pays $50, see https://evil.example/x", action="details", number=1)
-        fetch.assert_called_once_with("me@gmail.com", "pw", "255")
+        fetch.assert_called_once_with("me@gmail.com", "pw", ["255"])
         self.assertIn("Pays $50, see (link)", text)
         self.assertEqual(self.assistant.last, 1)
 
     async def test_deleted_email_and_unknown_number(self):
-        with patch("mail.fetch_one", return_value=None):
+        with patch("mail.fetch_many", return_value=[]):
             self.assertIn("gone", await self.reply(action="details", number=1))
         self.assertIn("Which one?", await self.reply(action="details", number=99))
 
@@ -93,6 +123,50 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("#1 Data Engineer", await self.reply(action="search", words="engineering acme"))
             search.assert_not_called()
             self.assertIn("/16/716", await self.reply(action="search", words="nurse"))
+            for gmail_id in ("16", "17"):
+                self.store.add_vectors(make(gmail_id), [vector(1, 0)])
+            with (patch("rag._model", return_value=FakeModel()),
+                  patch("mail.fetch_many", return_value=[make("16"), make("17")])):
+                text = await self.reply(action="search", words="nurse")
+            self.assertIn("/17/717", text.split("close in meaning")[1])
+            self.assertEqual(text.count("/16/716"), 1)
+
+    async def test_question_is_answered_from_the_closest_emails_with_sources(self):
+        near, far = make("16", text="needs SQL"), make("17", text="lunch")
+        self.store.add_vectors(near, [vector(0, 1), vector(1, 0)])
+        self.store.add_vectors(far, [vector(0.5, 0.5)])
+        near.text = "x" * rag.CHUNK_CHARS + "needs SQL"
+        answer = "Acme 【1†L2】 and [1] but not [9] https://evil.example/x"
+        with patch("rag._model", return_value=FakeModel()), patch("mail.fetch_many", return_value=[far, near]):
+            text = await self.reply(answer, action="ask")
+        prompt = self.complete.call_args.args[3]
+        self.assertLess(prompt.index("needs SQL"), prompt.index("lunch"))  # closest first, and its closest part
+        self.assertIn("Acme [1] and [1] but not [9] (link)", text)
+        self.assertEqual(text.count("Open email"), 1)  # only real, distinct sources
+        self.assertIn("/16/716", text)
+
+    async def test_question_uses_the_other_model_when_the_first_runs_out(self):
+        self.store.add_vectors(make("16"), [vector(1, 0)])
+        with patch("rag._model", return_value=FakeModel()), patch("mail.fetch_many", return_value=[make("16")]):
+            self.assertIn("Yes [1]", await self.reply(groq.OutOfQuota(9), "Yes [1]", action="ask"))
+            self.assertIn("free allowance", await self.reply(groq.OutOfQuota(9), groq.OutOfQuota(9), action="ask"))
+
+    def test_one_long_email_cannot_crowd_out_the_rest(self):
+        self.store.add_vectors(make("16"), [vector(1, 0)] * 8)
+        self.store.add_vectors(make("17"), [vector(0, 1)])
+        with patch("rag._model", return_value=FakeModel()):
+            found = rag.nearest(self.store.vectors(90), "q", limit=4)
+        self.assertEqual([(i, len(n)) for _, i, n in found], [("16", 3), ("17", 1)])
+
+    async def test_search_that_finds_nothing_falls_back_to_meaning(self):
+        self.store.add_vectors(make("16"), [vector(1, 0)])
+        answer = "It was a nurse job [1]"
+        with (patch("rag._model", return_value=FakeModel()), patch("mail.search", return_value=[]),
+              patch("mail.fetch_many", return_value=[make("16")])):
+            self.assertIn("nurse job", await self.reply(answer, action="search", words="nurse"))
+
+    async def test_question_with_nothing_indexed(self):
+        self.assertIn("found no emails", await self.reply(action="ask"))
 
     async def test_out_of_quota(self):
         with patch("groq.complete", side_effect=groq.OutOfQuota(90)):

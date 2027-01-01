@@ -1,0 +1,4 @@
+[
+  {"kind": "one", "ask": "find the nursing job at Denver Health", "right": "Denver Health"},
+  {"kind": "many", "ask": "which jobs offer tuition help?", "right": "tuition (assistance|reimbursement)"}
+]
